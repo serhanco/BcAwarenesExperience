@@ -54,6 +54,8 @@ function initPiano() {
         volume: 6,
         onload: () => {
             pianoLoaded = true;
+            const meta = document.getElementById('welcomeMetaText');
+            if (meta) meta.textContent = 'Sound on · about 2 minutes';
         }
     }).connect(reverb);
 }
@@ -375,6 +377,7 @@ function nextStep() {
 
     // Sound waves leave the struck key and travel across the piano body
     emitSoundWave(keyIndexFor(currentStep), AMBIENT_SCALE_FREQ[currentStep] || 440);
+    strikeVisuals(keyIndexFor(currentStep));
     // Music notes dance out of the key, on every melody step
     if (currentStep < QUIZ_STEP - 1) emitMusicNotes(keyIndexFor(currentStep));
 
@@ -393,6 +396,7 @@ function nextStep() {
     }
 
     currentStep++;
+    setStageDirection(false);
 
     // Slide in next
     const next = document.getElementById(`step-${currentStep}`);
@@ -402,8 +406,35 @@ function nextStep() {
     onStepEnter();
 }
 
+// Going back makes slides move the other way through depth
+function setStageDirection(back) {
+    const stage = document.getElementById('slidesStage');
+    if (stage) stage.classList.toggle('stage-back', back);
+}
+
+// The piano reacts to every note: a ripple of light through the background
+// from the struck key, a lacquer shine across the body, a tiny press and,
+// on phones that support it, a light haptic tick.
+function strikeVisuals(keyIdx) {
+    const key = document.querySelectorAll('.piano-key')[keyIdx];
+    if (key && window.FX) {
+        const r = key.getBoundingClientRect();
+        FX.pulse(r.left + r.width * 0.3, r.top + r.height / 2);
+    }
+    const shine = document.getElementById('pianoShine');
+    if (shine) {
+        shine.classList.remove('sweep');
+        void shine.getBoundingClientRect();
+        shine.classList.add('sweep');
+    }
+    if (navigator.vibrate && soundEnabled) {
+        try { navigator.vibrate(8); } catch (e) { /* not allowed */ }
+    }
+}
+
 // Shared by tap/swipe navigation and the progress dots
 function onStepEnter() {
+    if (window.FX) FX.setMood(currentStep);
     if (currentStep > 0) {
         const hint = document.getElementById('tapHint');
         if (hint) hint.style.display = 'none';
@@ -423,6 +454,7 @@ function onStepEnter() {
 
 function goToStep(index) {
     if (index === currentStep || index < 0 || index >= TOTAL_STEPS) return;
+    setStageDirection(index < currentStep);
     const cur = document.getElementById(`step-${currentStep}`);
     if (cur) { cur.classList.remove('active'); cur.classList.add('out'); setTimeout(() => cur.classList.remove('out'), 800); }
     currentStep = index;
@@ -448,6 +480,9 @@ function updateDots() {
     const dots = document.querySelectorAll('.progress-dot');
     dots.forEach((d, i) => d.classList.toggle('active', i === currentStep));
 
+    const bar = document.querySelector('#progressBar span');
+    if (bar) bar.style.width = `${(currentStep / (TOTAL_STEPS - 1)) * 100}%`;
+
     const restart = document.getElementById('restartBtn');
     if (restart) {
         restart.classList.toggle('visible', currentStep > 0);
@@ -469,11 +504,7 @@ function restartExperience() {
     hideQuizResult();
     document.getElementById('quizScoreInput').value = '';
 
-    document.querySelectorAll('.myth-card').forEach(card => {
-        card.classList.remove('revealed');
-        card.setAttribute('aria-pressed', 'false');
-        card.querySelector('.myth-tag').textContent = 'Myth';
-    });
+    document.querySelectorAll('.myth-card').forEach(card => setMythFace(card, false));
 
     const formEl = document.getElementById('leadForm');
     formEl.reset();
@@ -584,9 +615,16 @@ function personaliseForm() {
 
 // ─── MYTH OR FACT ─────────────────────────────────────────────
 function flipMyth(card) {
-    const revealed = card.classList.toggle('revealed');
+    setMythFace(card, !card.classList.contains('revealed'));
+}
+
+// Turns a card to its fact (back) or myth (front) face; only the visible face
+// is read out by screen readers
+function setMythFace(card, revealed) {
+    card.classList.toggle('revealed', revealed);
     card.setAttribute('aria-pressed', revealed);
-    card.querySelector('.myth-tag').textContent = revealed ? 'Fact' : 'Myth';
+    card.querySelector('.myth-face-front').setAttribute('aria-hidden', revealed);
+    card.querySelector('.myth-face-back').setAttribute('aria-hidden', !revealed);
 }
 
 // ─── FORM SUBMIT ──────────────────────────────────────────────
@@ -617,6 +655,10 @@ async function submitForm(event) {
     setTimeout(() => {
         formEl.style.display = 'none';
         successEl.classList.remove('hidden');
+        if (window.FX) {
+            const r = successEl.getBoundingClientRect();
+            FX.celebrate(r.left + r.width / 2, r.top + 40);
+        }
     }, 300);
 }
 
@@ -636,6 +678,7 @@ async function submitForm(event) {
     }, { passive: true });
 
     document.addEventListener('touchend', e => {
+        if (document.body.classList.contains('is-welcome')) return;
         const deltaX = startX - e.changedTouches[0].clientX;
         const deltaY = startY - e.changedTouches[0].clientY;
         if (Math.abs(deltaY) < 50 || Math.abs(deltaY) < Math.abs(deltaX)) return;
@@ -646,6 +689,13 @@ async function submitForm(event) {
 
 // ─── KEYBOARD NAVIGATION ──────────────────────────────────────
 document.addEventListener('keydown', e => {
+    if (document.body.classList.contains('is-welcome')) return;
+    // Let people type spaces and move the caret in the form fields, and press a
+    // focused button or link (quiz, myth cards) with the space bar, instead of
+    // changing slide
+    const t = e.target;
+    if (t && t.closest && t.closest('input, textarea, select, [contenteditable]')) return;
+    if (e.code === 'Space' && t && t.closest && t.closest('button, a')) return;
     if (e.code === 'ArrowRight' || e.code === 'Space' || e.code === 'ArrowDown') {
         e.preventDefault();
         nextStep();
@@ -668,10 +718,83 @@ shakeStyle.textContent = `
 }`;
 document.head.appendChild(shakeStyle);
 
+// ─── WELCOME ──────────────────────────────────────────────────
+// The first tap on "Begin" also unlocks audio (required by mobile browsers),
+// so the very first piano note always sounds.
+const OPENING_CHORD = ['C4', 'E4', 'G4', 'C5'];
+
+async function beginExperience() {
+    if (!document.body.classList.contains('is-welcome')) return;
+    const btn = document.getElementById('beginBtn');
+    const r = btn ? btn.getBoundingClientRect() : null;
+
+    document.body.classList.remove('is-welcome');
+    document.getElementById('welcome').setAttribute('aria-hidden', 'true');
+    if (window.FX && r) FX.burst(r.left + r.width / 2, r.top + r.height / 2);
+
+    // Replay the first slide's entrance now that it is on screen
+    const firstIndex = currentStep;
+    const first = document.getElementById(`step-${firstIndex}`);
+    if (first) {
+        first.classList.remove('active');
+        void first.offsetWidth;
+        setTimeout(() => { if (currentStep === firstIndex) first.classList.add('active'); }, 420);
+    }
+
+    try { await unlockAudio(); } catch (e) { /* audio stays off */ }
+    if (soundEnabled && typeof Tone !== 'undefined' && Tone.context.state === 'running') {
+        // A soft, rolled opening chord
+        const instrument = piano && pianoLoaded ? piano : fallbackSynth;
+        if (instrument) {
+            const now = Tone.now();
+            OPENING_CHORD.forEach((n, i) => {
+                try { instrument.triggerAttackRelease(n, 3.2, now + i * 0.11, 0.42 + i * 0.04); } catch (e) { /* ignore */ }
+            });
+        }
+    }
+}
+
+// ─── CONTENT REVEALS ──────────────────────────────────────────
+// Splits slide titles into lines that rise out of a mask, and staggers the rest
+// of each slide's content (cards turn up in 3D). The animations live in CSS and
+// replay whenever a slide becomes active.
+const CARD_SELECTOR = '.stat-card, .doctor-card, .journey-stat, .myth-card, .age-row, .quiz-question';
+const GROUP_SELECTOR = 'ul, ol, .grid, #quiz-questions, .space-y-2';
+
+function prepareReveals() {
+    document.querySelectorAll('.step').forEach(step => {
+        let i = 0;
+        [...step.children].forEach(el => {
+            if (el.matches('h1, h2.step-title')) {
+                const parts = el.innerHTML.split(/<br\s*\/?>/i);
+                el.innerHTML = parts
+                    .map((html, l) => `<span class="line"><span class="line-inner" style="--l:${l}">${html.trim()}</span></span>`)
+                    .join('');
+                i += 1;
+                return;
+            }
+            if (el.classList.contains('sign-reveal') || el.querySelector('.sign-reveal')) return;
+            if (el.matches(GROUP_SELECTOR)) {
+                [...el.children].forEach(child => {
+                    child.classList.add('rv');
+                    if (child.matches(CARD_SELECTOR)) child.classList.add('rv-card');
+                    child.style.setProperty('--i', i++);
+                });
+                return;
+            }
+            el.classList.add('rv');
+            if (el.matches('.bg-white')) el.classList.add('rv-card');
+            el.style.setProperty('--i', i++);
+        });
+    });
+}
+
 // ─── INIT ─────────────────────────────────────────────────────
 window.addEventListener('DOMContentLoaded', () => {
     generateKeys();
     buildDots();
+    prepareReveals();
+    document.getElementById('beginBtn')?.focus({ preventScroll: true });
     formDefaults = {
         title: document.getElementById('formTitle').textContent,
         subtitle: document.getElementById('formSubtitle').textContent
